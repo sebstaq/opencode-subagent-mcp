@@ -53,7 +53,14 @@ jobs:
           awk -v v="${GITHUB_REF_NAME#v}" '
             /^## / { on = index($0, "[" v "]") > 0; next }
             on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          # GitHub's API can fail transiently (HTTP 500) even after creating the release,
+          # so check for it before each attempt instead of failing the whole release.
+          for attempt in $(seq 5); do
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && exit 0
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag && exit 0
+            sleep 15
+          done
+          gh release view "$GITHUB_REF_NAME" >/dev/null
 
       # The Claude plugin directory tracks this branch, so it only moves once
       # the npm version the plugin pins actually exists.

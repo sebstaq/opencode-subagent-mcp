@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
 - Support OpenCode 2 alongside OpenCode 1. On OpenCode 2, `max_turns` is rejected, tool allowlists apply per permission group, and `pure` must be turned off.
 - `output_schema` on OpenCode 2: the prompt asks for JSON, JSON at the end of an answer is accepted, and a wrong shape is re-asked once with the validation error. The schema survives an MCP restart.
