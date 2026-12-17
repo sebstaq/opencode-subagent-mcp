@@ -13,8 +13,9 @@ anywhere; the server only runs the subagents you delegate to it, on a private
 
 ## Install
 
-Requires Node 22+, git, and the [`opencode`](https://opencode.ai) CLI logged in to the
-providers you want (`opencode auth login`).
+Requires Node 22+, git, and the [`opencode`](https://opencode.ai) CLI (1.x or 2.x) logged in to
+the providers you want (`opencode auth login`). OpenCode 2 needs `"pure": false`; see
+[OpenCode version compatibility](#opencode-version-compatibility).
 
 As a Claude Code plugin (also adds a skill that tells Claude when to delegate to opencode):
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Support OpenCode 2 alongside OpenCode 1. On OpenCode 2, `max_turns` is rejected, tool allowlists apply per permission group, and `pure` must be turned off.
+- `output_schema` on OpenCode 2: the prompt asks for JSON, JSON at the end of an answer is accepted, and a wrong shape is re-asked once with the validation error. The schema survives an MCP restart.
+- A slow startup probe no longer aborts a healthy start.
+- Worktree isolation works when the project path goes through a symlink.
+
 ## [0.1.4] - 2026-11-04
 
 - Fail at once with a clear error when the model is unknown or its provider is not logged in, instead of hanging until the MCP client times out (10 minutes). The error points to `opencode models` and `opencode auth login`.
