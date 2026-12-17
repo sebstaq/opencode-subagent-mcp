@@ -80,7 +80,7 @@ export function createServer(config: Config): { mcp: McpServer; shutdown: () => 
     serverPromise = (async () => {
       const server = await startOpencodeServer({ bin: config.opencodeBin, pure: config.pure });
       liveServer = server;
-      const oc = new OpencodeClient(server.url, server.password);
+      const oc = new OpencodeClient(server.url, server.password, server.apiVersion);
       void oc.streamEvents(
         (e) => runner.handleEvent(e),
         events.signal,

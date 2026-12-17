@@ -80,10 +80,10 @@ store.
 | Background agents with completion notification             | Claude Code moves long MCP calls to the background automatically and notifies when they finish; `run_in_background` + `wait` for explicit control                                          |
 | Resume with full history                                   | `send_message` (also works for agents from earlier sessions or after a restart, since opencode persists them)                                                                              |
 | `.claude/agents/*.md` definitions                          | Used via `subagent_type`: prompt, `tools`, `disallowedTools`, `permissionMode`, `maxTurns`, `effort`, `isolation`. `model` applies only when it is an opencode `provider/model`            |
-| `maxTurns` returns partial output                          | Same; status `max_turns`, resumable                                                                                                                                                        |
+| `maxTurns` returns partial output                          | OpenCode 1: returns resumable partial output. OpenCode 2: rejects `max_turns` before calling the model.                                                                                    |
 | Progress in the UI                                         | Tool calls are sent as MCP progress notifications                                                                                                                                          |
 | Subagents cannot spawn subagents or ask the user questions | opencode's `task` and `question` tools are disabled                                                                                                                                        |
-| Structured output                                          | `output_schema` (JSON Schema) → opencode structured output, returned as `structuredContent`                                                                                                |
+| Structured output                                          | `output_schema` returns `structuredContent`: native structured output on OpenCode 1, locally validated JSON on OpenCode 2.                                                                 |
 
 Known gaps: agents do not appear in Claude Code's `/tasks` agent view; there is no
 fork-with-parent-context; the Workflow tool's `agent()` cannot target them; `auto` mode has no
@@ -115,8 +115,26 @@ Optional `~/.config/opencode-subagent-mcp/config.json` (or `$OPENCODE_SUBAGENT_C
 }
 ```
 
-`OPENCODE_SUBAGENT_MODEL` and `OPENCODE_SUBAGENT_MODE` override the first two. `pure` starts
-opencode without external plugins.
+`OPENCODE_SUBAGENT_MODEL` and `OPENCODE_SUBAGENT_MODE` override the first two. `opencodeBin` selects the CLI to launch.
+
+### OpenCode version compatibility
+
+Tested on Linux with **OpenCode 1.19.6** and **OpenCode 2.5.1** against real models, including through Claude Code.
+
+- **OpenCode 1:** `pure: true` (the default) starts without external plugins.
+- **OpenCode 2:** the CLI removed `--pure`. To opt in, set `"pure": false` in the MCP config and only use OpenCode plugins and project configuration you trust. If you need the V1 plugin-free startup, keep `pure: true` and point `opencodeBin` at V1. The server will not silently turn it off.
+
+V2 sessions are managed through the [new OpenCode API](https://opencode.ai/docs/build/api).
+V2 rejects `max_turns` (including `maxTurns` in agent definitions) before submitting a
+prompt. A V2 interrupt can arrive after the next model request has started, so the MCP
+cannot enforce that limit through the current API. Keep using V1 for capped runs.
+For V2, `output_schema` asks for JSON and validates the reply locally instead of relying on V1's
+native structured-output parameter. A reply that does not match is re-asked once in the same
+session with the validation error; if that also fails, the tool call fails. V2 tool allowlists constrain permission groups (for example,
+file mutation tools use `edit`), not individual tools that share one group. V2 uses stricter
+defaults for its additional administrative tools and for plan mode. This is not an OS sandbox.
+Use the same OpenCode major for a session's entire lifecycle; adoption of arbitrary V2
+sessions created outside this MCP is not supported.
 
 ## How it works
 
@@ -130,7 +148,8 @@ servers are reaped on the next start.
 
 ```sh
 pnpm check   # typecheck, lint, format check, unit tests
-pnpm smoke [provider/model]   # end-to-end run against a real model in a temp repo
+pnpm smoke [provider/model]   # interactive diagnostic against a real provider in a temp repo
+pnpm build
 ```
 
 ## License

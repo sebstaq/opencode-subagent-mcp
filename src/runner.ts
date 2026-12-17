@@ -13,7 +13,14 @@ import type {
   SessionInfo,
   SessionStatus,
 } from "./opencode/client.js";
-import { buildRuleset, loadClaudePermissions, type PermissionMode } from "./permissions.js";
+import { structuredReply } from "./opencode/structured.js";
+import { restrictV2Rules } from "./opencode/v2.js";
+import {
+  buildRuleset,
+  loadClaudePermissions,
+  type PermissionMode,
+  type PermissionRule,
+} from "./permissions.js";
 import {
   createWorktree,
   finalizeWorktree,
@@ -106,6 +113,9 @@ export class Job {
   hitMaxTurns = false;
   stopped = false;
   lastError?: string;
+  validateOutput?: (text: string) => unknown;
+  /** Re-asks sent in the current run after an answer that did not fit output_schema. */
+  schemaReasks = 0;
   readonly seenParts = new Set<string>();
   private settle!: (r: RunResult) => void;
   done!: Promise<RunResult>;
@@ -131,6 +141,7 @@ export class Job {
     this.hitMaxTurns = false;
     this.stopped = false;
     this.lastError = undefined;
+    this.schemaReasks = 0;
     this.finishedAt = undefined;
     this.done = new Promise((resolve) => (this.settle = resolve));
   }
@@ -171,6 +182,11 @@ export class Runner {
     }
     const oc = await this.client();
     const def = opts.definition;
+    const maxTurns = opts.maxTurns ?? def?.maxTurns;
+    requireTurnCap(oc, maxTurns);
+    const validateOutput =
+      oc.apiVersion === 2 && opts.schema ? structuredReply(opts.schema) : undefined;
+    const tools = opts.tools ?? def?.tools;
     const isolation = opts.isolation ?? def?.isolation;
     const mode = opts.permissionMode ?? def?.permissionMode ?? this.config.defaultPermissionMode;
     const model = opts.model ?? def?.model ?? this.config.defaultModel;
@@ -180,15 +196,47 @@ export class Runner {
       : undefined;
     const directory = worktree?.cwd ?? opts.cwd;
 
-    const ruleset = buildRuleset({
+    let ruleset = buildRuleset({
       mode,
       claude: await loadClaudePermissions(worktree?.repoRoot ?? opts.cwd),
       isolated: Boolean(worktree),
       disallowedTools: await this.deniedPermissions(oc, directory, {
-        allow: opts.tools ?? def?.tools,
+        allow: oc.apiVersion === 2 ? undefined : tools,
         deny: [...(def?.disallowedTools ?? []), ...(opts.disallowedTools ?? [])],
       }),
     });
+
+    if (oc.apiVersion === 2) {
+      // V2 offers more capable administrative/background tools. Don't grant them merely
+      // because the V1 default covered ordinary tools, and keep plan mode read-only.
+      if (mode === "plan") {
+        ruleset = [
+          { permission: "*", pattern: "*", action: "deny" },
+          ...["read", "glob", "grep", "webfetch", "websearch"].map(
+            (permission): PermissionRule => ({ permission, pattern: "*", action: "allow" }),
+          ),
+          ...ruleset.filter((rule) => rule.action !== "allow"),
+        ];
+      }
+      if (tools?.length) {
+        const allowed = toOpencodeTools(tools)
+          .map(permissionOf)
+          .map((id) => (id === "shell" ? "bash" : id));
+        ruleset = restrictV2Rules(ruleset, allowed);
+      }
+      ruleset.push(
+        ...[
+          "automation*",
+          "machine*",
+          "opencode*",
+          "subagent*",
+          "codemode*",
+          "question",
+          "interrupt",
+          "cancel",
+        ].map((permission): PermissionRule => ({ permission, pattern: "*", action: "deny" })),
+      );
+    }
 
     const system = [
       def?.prompt,
@@ -199,10 +247,6 @@ export class Runner {
       .filter(Boolean)
       .join("\n\n");
 
-    const session = await oc.createSession(directory, {
-      title: opts.description,
-      permission: ruleset,
-    });
     const prompt: Omit<PromptBody, "parts"> = {
       model: parseModel(model),
       agent: opts.opencodeAgent ?? "general",
@@ -212,6 +256,19 @@ export class Runner {
         format: { type: "json_schema" as const, schema: opts.schema, retryCount: 2 },
       }),
     };
+    const session = await oc
+      .createSession(
+        directory,
+        {
+          title: opts.description,
+          permission: ruleset,
+        },
+        prompt,
+      )
+      .catch(async (error: unknown) => {
+        if (worktree) await finalizeWorktree(worktree).catch(() => undefined);
+        throw error;
+      });
     const job = new Job(
       session.id,
       opts.description,
@@ -223,7 +280,8 @@ export class Runner {
       worktree,
       opts.cwd,
     );
-    job.maxTurns = opts.maxTurns ?? def?.maxTurns;
+    job.maxTurns = maxTurns;
+    job.validateOutput = validateOutput;
     this.jobs.set(job.id, job);
     this.owners.set(job.id, job);
     await this.send(job, opts.prompt);
@@ -261,11 +319,21 @@ export class Runner {
       {
         model: parseModel(this.config.defaultModel),
         agent: "general",
+        // V2 already persists the full system/schema instructions in the session.
+        // Re-sending just the schema here would replace the combined entry. Adopt
+        // the validator below without rewriting the instructions on resume.
+        ...(oc.apiVersion === 1 &&
+          session.outputSchema && {
+            format: { type: "json_schema", schema: session.outputSchema },
+          }),
       },
       ruleset,
     );
     this.jobs.set(job.id, job);
     this.owners.set(job.id, job);
+    if (session.outputSchema) job.validateOutput = structuredReply(session.outputSchema);
+    // Settling a stored answer must not start a new model call; resume resets this.
+    job.schemaReasks = SCHEMA_REASKS;
     await this.settleAdopted(oc, job);
     return job;
   }
@@ -278,13 +346,15 @@ export class Runner {
   private async settleAdopted(oc: OpencodeClient, job: Job): Promise<void> {
     const messages = await oc.recentMessages(job.directory, job.id).catch(() => []);
     const last = messages.at(-1);
-    const completed = last?.info.role === "assistant" && Boolean(last.info.time?.completed);
+    const completed =
+      last?.info.role === "assistant" && Boolean(last.info.time?.completed || last.info.error);
     if (!completed) job.stopped = true;
     await this.complete(job, completed ? undefined : INTERRUPTED, messages);
   }
 
   /** Resumes an agent with a new message, keeping its full history (SendMessage parity). */
   async resume(agentId: string, message: string, maxTurns?: number): Promise<Job> {
+    if (maxTurns !== undefined) requireTurnCap(await this.client(), maxTurns);
     const job = await this.adopt(agentId);
     if (job.status === "running") {
       throw new Error(`agent ${agentId} is still running; wait for it or stop it first`);
@@ -311,8 +381,11 @@ export class Runner {
     try {
       await oc.promptAsync(job.directory, job.id, {
         ...job.prompt,
-        parts: [{ type: "text", text }],
+        parts: [
+          { type: "text", text: job.validateOutput ? `${text}\n\n${SCHEMA_REMINDER}` : text },
+        ],
       });
+      if (oc.apiVersion === 2) this.maybeComplete(job.id);
     } catch (err) {
       await this.complete(job, (err as Error).message);
     }
@@ -376,6 +449,7 @@ export class Runner {
           job.lastError = /model not found/i.test(message)
             ? `${message.split("\n")[0]} Check the model name (\`opencode models\` lists them) and that its provider is logged in (\`opencode auth login\`).`
             : message;
+          this.maybeComplete(job.id);
         }
         return;
       }
@@ -394,7 +468,13 @@ export class Runner {
   /** Called after the event stream (re)connects: pick up prompts and completions we missed. */
   async resync(): Promise<void> {
     for (const job of this.list()) {
-      if (job.status === "running") this.maybeComplete(job.id);
+      if (job.status !== "running") continue;
+      this.maybeComplete(job.id);
+      const oc = await this.client().catch(() => undefined);
+      if (oc?.apiVersion === 2) {
+        const pending = await oc.pendingPermissions(job.id).catch(() => []);
+        for (const event of pending) this.handleEvent(event);
+      }
     }
   }
 
@@ -408,7 +488,9 @@ export class Runner {
       job.turns++;
       if (job.maxTurns && job.turns >= job.maxTurns && !job.hitMaxTurns) {
         job.hitMaxTurns = true;
-        void this.client().then((oc) => oc.abort(job.directory, job.id));
+        void this.client()
+          .then((oc) => oc.abort(job.directory, job.id))
+          .catch(() => undefined);
       }
       return;
     }
@@ -440,7 +522,7 @@ export class Runner {
     try {
       await (
         await this.client()
-      ).replyPermission(job.directory, req.id, reply.reply, reply.message);
+      ).replyPermission(job.directory, req.id, reply.reply, reply.message, req.sessionID);
     } catch {
       // The request may already be gone (session aborted); nothing to do.
     }
@@ -549,19 +631,49 @@ export class Runner {
       if (text) break;
     }
     const last = assistant.at(-1)?.info;
-    const structured = assistant.toReversed().find((m) => m.info.structured !== undefined)
+    let structured = assistant.toReversed().find((m) => m.info.structured !== undefined)
       ?.info.structured;
     const aborted = last?.error?.name === "MessageAbortedError";
-    const errorText =
+    let errorText =
       failure ??
       (aborted ? undefined : (last?.error?.data?.message ?? last?.error?.name)) ??
       job.lastError;
+
+    let invalidOutput = false;
+    if (job.validateOutput && !job.stopped && !job.hitMaxTurns && !errorText) {
+      try {
+        structured = job.validateOutput(text);
+      } catch (error) {
+        errorText = (error as Error).message;
+        invalidOutput = true;
+      }
+    }
+
+    if (invalidOutput && job.schemaReasks < SCHEMA_REASKS) {
+      // Same session, so the model keeps its context; the run's usage and messages carry on.
+      job.schemaReasks++;
+      job.onProgress?.(`answer did not fit output_schema, asking again: ${errorText}`);
+      try {
+        await oc.promptAsync(job.directory, job.id, {
+          ...job.prompt,
+          parts: [
+            {
+              type: "text",
+              text: `Your last answer was rejected: ${errorText}. Reply again with only the JSON value matching the output schema in your instructions, with no other text.`,
+            },
+          ],
+        });
+        return;
+      } catch (error) {
+        errorText = `${errorText}; re-asking failed: ${(error as Error).message}`;
+      }
+    }
 
     const status: JobStatus = job.stopped
       ? "stopped"
       : job.hitMaxTurns
         ? "max_turns"
-        : errorText && !text
+        : invalidOutput || (errorText && (!text || oc.apiVersion === 2))
           ? "failed"
           : "completed";
 
@@ -592,6 +704,23 @@ export class Runner {
       ...(worktree && { worktree }),
       ...(fullOutputPath && { fullOutputPath }),
     });
+  }
+}
+
+/**
+ * V2's execution events are asynchronous: the next provider request can already be in
+ * flight before our interrupt arrives. Its API has no enforceable per-invocation limit.
+ * Do not silently run an uncapped agent when the caller supplied a budget.
+ */
+const SCHEMA_REMINDER =
+  "End your answer with only the JSON that the output schema in your instructions asks for.";
+const SCHEMA_REASKS = 1;
+
+function requireTurnCap(client: OpencodeClient, maxTurns: number | undefined): void {
+  if (client.apiVersion === 2 && maxTurns !== undefined) {
+    throw new Error(
+      "OpenCode 2 cannot enforce max_turns. Use OpenCode 1 for capped runs, or omit the limit explicitly.",
+    );
   }
 }
 
