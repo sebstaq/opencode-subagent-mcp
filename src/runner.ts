@@ -95,6 +95,19 @@ const ALWAYS_DISABLED = ["task", "question"];
 const INTERRUPTED =
   'interrupted: the MCP server restarted while this agent was running. Continue it with send_message (e.g. "continue").';
 
+/**
+ * Errors that mean the model cannot be reached as configured: V1 reports an unknown model only
+ * in the message text, V2 types it (no route to the model or provider, auth, no Go access).
+ */
+const SETUP_ERRORS = new Set(["provider.no-route", "provider.auth", "provider.go-access"]);
+
+function describeError(err: { name?: string; data?: { message?: string } }): string {
+  const message = err.data?.message ?? err.name ?? "unknown error";
+  return SETUP_ERRORS.has(err.name ?? "") || /model not found/i.test(message)
+    ? `${message.split("\n")[0]} Check the model name (\`opencode models\` lists them) and that its provider is logged in (\`opencode auth login\`).`
+    : message;
+}
+
 export class Job {
   readonly id: string;
   status: JobStatus = "running";
@@ -449,10 +462,7 @@ export class Runner {
         const job = this.owners.get(props.sessionID as string);
         const err = props.error as { name?: string; data?: { message?: string } } | undefined;
         if (job && job.id === props.sessionID && err && err.name !== "MessageAbortedError") {
-          const message = err.data?.message ?? err.name ?? "unknown error";
-          job.lastError = /model not found/i.test(message)
-            ? `${message.split("\n")[0]} Check the model name (\`opencode models\` lists them) and that its provider is logged in (\`opencode auth login\`).`
-            : message;
+          job.lastError = describeError(err);
           this.maybeComplete(job.id);
         }
         return;
@@ -639,9 +649,7 @@ export class Runner {
       ?.info.structured;
     const aborted = last?.error?.name === "MessageAbortedError";
     let errorText =
-      failure ??
-      (aborted ? undefined : (last?.error?.data?.message ?? last?.error?.name)) ??
-      job.lastError;
+      failure ?? (aborted || !last?.error ? undefined : describeError(last.error)) ?? job.lastError;
 
     let invalidOutput = false;
     if (job.validateOutput && !job.stopped && !job.hitMaxTurns && !errorText) {
