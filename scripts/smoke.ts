@@ -16,7 +16,10 @@ const sh = (...args: string[]) => execFileSync("git", args, { cwd: repo });
 sh("init", "-q", "-b", "main");
 writeFileSync(join(repo, "README.md"), "# smoke\n");
 sh("add", ".");
-sh("-c", "user.name=smoke", "-c", "user.email=smoke@example.com", "commit", "-qm", "init");
+sh("config", "user.name", "smoke");
+sh("config", "user.email", "smoke@example.com");
+sh("commit", "-qm", "init");
+const model = process.argv[2];
 
 const client = new Client(
   { name: "smoke", version: "0" },
@@ -31,7 +34,11 @@ await client.connect(
     command: process.execPath,
     args: [join(import.meta.dirname, "..", "dist", "index.js")],
     cwd: join(import.meta.dirname, ".."),
-    env: { ...(process.env as Record<string, string>), CLAUDE_PROJECT_DIR: repo },
+    env: {
+      ...(process.env as Record<string, string>),
+      CLAUDE_PROJECT_DIR: repo,
+      ...(model && { OPENCODE_SUBAGENT_MODEL: model }),
+    },
     stderr: "inherit",
   }),
 );
@@ -49,7 +56,7 @@ const result = await client.callTool(
         "and answer with the word DONE.",
       isolation: "worktree",
       permission_mode: "default",
-      ...(process.argv[2] && { model: process.argv[2] }),
+      ...(model && { model }),
     },
   },
   undefined,

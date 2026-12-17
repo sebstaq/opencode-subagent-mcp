@@ -80,7 +80,7 @@ export function createServer(config: Config): { mcp: McpServer; shutdown: () => 
     serverPromise = (async () => {
       const server = await startOpencodeServer({ bin: config.opencodeBin, pure: config.pure });
       liveServer = server;
-      const oc = new OpencodeClient(server.url, server.password);
+      const oc = new OpencodeClient(server.url, server.password, server.apiVersion);
       void oc.streamEvents(
         (e) => runner.handleEvent(e),
         events.signal,
@@ -242,7 +242,12 @@ export function createServer(config: Config): { mcp: McpServer; shutdown: () => 
           .optional()
           .describe("Allowlist of tools (Claude or opencode names)"),
         disallowed_tools: z.array(z.string()).optional(),
-        max_turns: z.number().int().positive().optional(),
+        max_turns: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("OpenCode 1 only; rejected on OpenCode 2"),
         effort: z
           .string()
           .optional()
@@ -296,7 +301,12 @@ export function createServer(config: Config): { mcp: McpServer; shutdown: () => 
       inputSchema: {
         agent_id: z.string(),
         message: z.string(),
-        max_turns: z.number().int().positive().optional(),
+        max_turns: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("OpenCode 1 only; rejected on OpenCode 2"),
         run_in_background: z.boolean().optional(),
       },
     },
