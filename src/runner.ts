@@ -346,8 +346,12 @@ export class Runner {
   private async settleAdopted(oc: OpencodeClient, job: Job): Promise<void> {
     const messages = await oc.recentMessages(job.directory, job.id).catch(() => []);
     const last = messages.at(-1);
+    // OpenCode 2 closes a step cut off by its server shutting down with an abort error;
+    // that run did not finish either.
     const completed =
-      last?.info.role === "assistant" && Boolean(last.info.time?.completed || last.info.error);
+      last?.info.role === "assistant" &&
+      last.info.error?.name !== "MessageAbortedError" &&
+      Boolean(last.info.time?.completed || last.info.error);
     if (!completed) job.stopped = true;
     await this.complete(job, completed ? undefined : INTERRUPTED, messages);
   }

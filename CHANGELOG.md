@@ -6,6 +6,7 @@
 - `output_schema` on OpenCode 2: the prompt asks for JSON, JSON at the end of an answer is accepted, and a wrong shape is re-asked once with the validation error. The schema survives an MCP restart.
 - A slow startup probe no longer aborts a healthy start.
 - Worktree isolation works when the project path goes through a symlink.
+- OpenCode 2: an agent cut off by an MCP restart is reported as stopped (interrupted) and can be continued with `send_message`, instead of failed with "Step interrupted". `stop` no longer reports "Step interrupted" as an error.
 
 ## [0.1.4] - 2026-11-04
 

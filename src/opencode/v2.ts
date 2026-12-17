@@ -28,8 +28,13 @@ export type V2Message = {
   error?: V2Error;
 };
 
+/**
+ * V2 errors carry a `type`; the runner reads V1 error names. An interrupted step (stopped, or
+ * its server shut down) is V1's MessageAbortedError; other types keep their V2 name.
+ */
 function errorInfo(error: V2Error) {
-  return { name: error.type, data: { message: error.message ?? error.type } };
+  const name = error.type === "aborted" ? "MessageAbortedError" : error.type;
+  return { name, data: { message: error.message ?? error.type } };
 }
 
 /** Normalize the projected V2 transcript into the runner's oldest-first message view. */
